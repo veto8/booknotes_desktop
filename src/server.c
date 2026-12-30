@@ -42,6 +42,7 @@ static Lock *lock;
 static char *reader;
 static char key[33];
 static char *book;
+static int session;
 static char *commands[COMMAND_LIMIT];
 static int command_count;
 
@@ -92,13 +93,13 @@ static void send_file(Socket_t client, const char *path)
     fclose(file);
 }
 
-static int current_key(const char *text)
+static int key_session(const char *text)
 {
-    int same;
+    int found;
     lock_enter(lock);
-    same = key[0] && strncmp(text, key, 32) == 0;
+    found = key[0] && strncmp(text, key, 32) == 0 ? session : 0;
     lock_leave(lock);
-    return same;
+    return found;
 }
 
 static void send_command(Socket_t client, const char *used_key)
@@ -154,7 +155,7 @@ static void answer(Socket_t client)
 {
     char head[HEAD_LIMIT + 1], method[8], address[1024], host[32], *end = NULL, *path, *file = NULL;
     size_t size = 0;
-    int post;
+    int post, number;
     while (!end && size < HEAD_LIMIT) {
         int part = (int)recv(client, head + size, (int)(HEAD_LIMIT - size), 0);
         if (part <= 0) return;
@@ -164,7 +165,7 @@ static void answer(Socket_t client)
     }
     snprintf(host, sizeof(host), ": 127.0.0.1:%d\r\n", port);
     if (!end || sscanf(head, "%7s /%1023s", method, address) != 2 || !strstr(head, host) || strlen(address) < 34
-        || address[32] != '/' || !current_key(address)) {
+        || address[32] != '/' || (number = key_session(address)) == 0) {
         send_status(client, "404 Not Found");
         return;
     }
@@ -175,7 +176,7 @@ static void answer(Socket_t client)
         send_command(client, address);
     } else if (post && strncmp(path, "event/", 6) == 0) {
         char *body = read_body(client, head, end + 4, size - (size_t)(end + 4 - head));
-        if (body && current_key(address)) message_send(MESSAGE_PAGE, 0, path + 6, body);
+        if (body) message_send(MESSAGE_PAGE, number, path + 6, body);
         send_status(client, body ? "204 No Content" : "400 Bad Request");
         free(body);
     } else if (!post && strncmp(path, "reader/", 7) == 0 && !strstr(path, "..") && !strchr(path, '\\')) {
@@ -270,10 +271,20 @@ char *server_open(const char *book_path)
     lock_enter(lock);
     clear_session();
     random_hex(key, 16);
+    session++;
     book = text_copy(book_path);
     address = text_format("http://127.0.0.1:%d/%s/reader/desktop.html", port, key);
     lock_leave(lock);
     return address;
+}
+
+int server_session(void)
+{
+    int number;
+    lock_enter(lock);
+    number = session;
+    lock_leave(lock);
+    return number;
 }
 
 void server_close(void)
